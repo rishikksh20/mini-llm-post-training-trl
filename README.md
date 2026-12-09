@@ -1,4 +1,6 @@
-# Olmicro local SFT — 450M / 810M
+# Mini LLM Post training using TRL 
+
+## Olmicro local SFT : 450M / 810M
 
 Full-parameter post-training from the original Ai2 base on one Linux NVIDIA 8 GB GPU (Ampere or newer, BF16 supported). Reuses the raw **50K Dolci + SmolTalk + xLAM** dataset and compact text-agent protocol from the L4 experiment. No LoRA, no vision, no W&B. Both runs begin with original pretrained weights, then initialize the eight reserved rows. Native vocabulary size and embedding shapes are preserved.
 
