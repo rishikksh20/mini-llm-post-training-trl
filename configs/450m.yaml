@@ -1,0 +1,42 @@
+model: allenai/olmicro-450m-base
+model_revision: main
+dataset: rishikksh20/olmicro-hybrid-sft-50k-xlam
+dataset_revision: main
+prepared_dir: artifacts/450m-1024
+output_dir: runs/450m
+seed: 42
+max_length: 1024
+train_limit: null
+eval_limit: 200
+weight_dtype: float32
+training:
+  micro_batch: 1
+  grad_accum: 8
+  learning_rate: 0.0001
+  optim: adamw_bnb_8bit
+  epochs: 1
+  max_steps: 500
+  logging_steps: 10
+  eval_steps: 100
+  save_steps: 100
+  save_total_limit: 2
+benchmark:
+  suites:
+  - instruct
+  - format
+  - tools
+  - ifeval
+  - math500
+  - gsm8k
+  limit: 20
+  thinking_suites:
+  - math500
+  - gsm8k
+  max_context: 4096
+  max_new_tokens:
+    instruct: 128
+    format: 256
+    tools: 256
+    ifeval: 1280
+    math500: 512
+    gsm8k: 512

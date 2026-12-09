@@ -1,0 +1,25 @@
+[project]
+name = "olmicro-local-sft"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "torch==2.11.0", "transformers>=5.12,<5.16", "flash-linear-attention==0.5.2",
+  "trl==1.16.0", "datasets>=4.8.3,<5", "accelerate>=1.12", "bitsandbytes>=0.49",
+  "huggingface-hub", "pyyaml", "tensorboard", "tqdm", "jsonschema",
+]
+[project.optional-dependencies]
+wandb = ["wandb"]
+eval = ["lm-eval[hf,ifeval]>=0.4.9,<0.6", "math-verify[antlr4_13_2]", "nltk>=3.9.1", "langdetect", "immutabledict"]
+[dependency-groups]
+dev = ["pytest"]
+[tool.uv]
+package = false
+# Linux NVIDIA CUDA 12.8 wheels; change this index if your driver needs another build.
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true
+[tool.uv.sources]
+torch = { index = "pytorch-cu128" }
+[tool.pytest.ini_options]
+pythonpath = ["."]

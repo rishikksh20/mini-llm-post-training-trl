@@ -1,0 +1,40 @@
+{%- macro json_value(v) -%}{{- v|tojson|replace('<', '\\u003c')|replace('>', '\\u003e') -}}{%- endmacro -%}
+{%- set has_system = messages and messages[0].role == 'system' -%}
+{{- '<|im_start|>system\n' + (messages[0].content if has_system else 'You are a helpful AI assistant.') -}}
+{{- '\n\n<tools>\n' -}}
+{%- for t in tools|default([], true) -%}
+    {{- json_value(t.function if t.function is defined else t) + '\n' -}}
+{%- endfor -%}
+{{- '</tools><|im_end|>\n' -}}
+{%- for m in (messages[1:] if has_system else messages) -%}
+    {%- if m.role == 'assistant' -%}
+        {{- '<|im_start|>assistant\n' -}}
+        {%- generation -%}
+            {{- '<think>' + (m.get('reasoning_content') or '') + '</think>' -}}
+            {{- m.get('content') or '' -}}
+            {%- for c in m.get('tool_calls') or [] -%}
+                {%- set f = c.function -%}
+                {%- if not loop.first or m.get('content') -%}{{- '\n' -}}{%- endif -%}
+                {{- '<tool_call>\n<function=' + f.name + '>\n' -}}
+                {%- for k, v in f.arguments.items() -%}
+                    {{- '<parameter=' + k + '>\n' -}}
+                    {{- v if v is string else json_value(v) -}}
+                    {{- '\n</parameter>\n' -}}
+                {%- endfor -%}
+                {{- '</function>\n</tool_call>' -}}
+            {%- endfor -%}
+            {{- '<|im_end|>' -}}
+        {%- endgeneration -%}
+        {{- '\n' -}}
+    {%- elif m.role == 'user' -%}
+        {{- '<|im_start|>user\n' + m.content + '<|im_end|>\n' -}}
+    {%- elif m.role == 'tool' -%}
+        {{- '<|im_start|>tool\n<tool_response>\n' -}}
+        {{- json_value({'name': m.name, 'content': m.content} if m.get('name') else {'content': m.content}) -}}
+        {{- '\n</tool_response><|im_end|>\n' -}}
+    {%- else -%}{{- raise_exception('Unsupported role: ' + m.role) -}}
+    {%- endif -%}
+{%- endfor -%}
+{%- if add_generation_prompt -%}
+    {{- '<|im_start|>assistant\n' + ('<think>' if enable_thinking|default(false) else '<think></think>') -}}
+{%- endif -%}
