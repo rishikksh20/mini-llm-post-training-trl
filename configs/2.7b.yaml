@@ -1,11 +1,11 @@
-# 32 GiB usable VRAM assumed; FP32 weights + BF16 autocast. Smoke-test first; 2048 context is conditional on measured memory.
+# 32 GiB usable VRAM assumed; FP32 weights + FP16 autocast. Smoke-test the 1024 context first.
 # Full SFT from base; max_steps=-1 runs one epoch over retained samples.
-# Set SFT_DATASET to the 200K repo (overrides dataset here).
+# SFT_DATASET can override the 200K repo below.
 # Start with --steps 10 --output runs/2.7b-200k-smoke.
 # For context changes use a fresh prepared_dir and rerun prepare.
 model: allenai/olmicro-2.7b-base
 model_revision: main
-dataset: YOUR_USERNAME/olmicro-hybrid-sft-200k-agentic
+dataset: rishikksh20/olmicro-hybrid-sft-200k-agentic
 dataset_revision: main
 prepared_dir: artifacts/2.7b-200k-1024
 output_dir: runs/2.7b-200k

@@ -9,7 +9,7 @@ import urllib.request
 import pytest
 
 from sft import benchmark as bench
-from sft.common import ROOT
+from common import ROOT
 
 
 def settings(**kwargs):
@@ -23,7 +23,7 @@ def test_default_protocol_and_optional_suites():
     assert b["suites"]["math500"]["n"] == 4
     assert b["suites"]["gsm8k"]["limit"] == 1000
     assert all(b["suites"][s]["limit"] is None for s in bench.MANDATORY)
-    assert b["use_cache"] is False
+    assert b["use_cache"] is True
     for suite in ("ifeval", "math500"):
         assert b["suites"][suite]["generation"] == {
             "temperature": 1.0, "top_p": 0.95, "max_new_tokens": 8192, "thinking": True}
@@ -45,7 +45,7 @@ def test_reject_shortened_mandatory_protocol(tmp_path, mutation):
     elif mutation == "limited":
         b["suites"]["math500"]["limit"] = 20
     else:
-        b["use_cache"] = True
+        b["use_cache"] = "true"
     p = tmp_path / "protocol.yaml"
     p.write_text(yaml.safe_dump(b))
     with pytest.raises(ValueError):
@@ -144,7 +144,8 @@ class Tokenizer:
         return r"reason</think>\boxed{42}"
 
 
-def test_local_generation_samples_with_cache_off_and_no_hidden_top_k():
+@pytest.mark.parametrize("use_cache", (False, True))
+def test_local_generation_passes_the_cache_setting_and_no_hidden_top_k(use_cache):
     import torch
     tok = Tokenizer()
     seen = {}
@@ -156,11 +157,11 @@ def test_local_generation_samples_with_cache_off_and_no_hidden_top_k():
             seen.update(kwargs)
             return torch.tensor([[8, 9, 10, 11, 2]])
 
-    generator = bench.LocalGenerator(Model(), tok, 16384, device="cpu")
+    generator = bench.LocalGenerator(Model(), tok, 16384, device="cpu", use_cache=use_cache)
     output = generator([{"role": "user", "content": "Question"}],
                        settings()["suites"]["ifeval"], 123)
     assert tok.thinking == [True]
-    assert seen["do_sample"] is True and seen["use_cache"] is False
+    assert seen["do_sample"] is True and seen["use_cache"] is use_cache
     assert seen["temperature"] == 1.0 and seen["top_p"] == 0.95
     assert seen["top_k"] == 0 and seen["num_beams"] == 1
     assert seen["num_return_sequences"] == 1 and seen["max_new_tokens"] == 8192
@@ -241,7 +242,8 @@ def test_resume_repairs_only_a_partial_tail_and_rejects_duplicate_samples(tmp_pa
 
 
 def test_old_protocol_is_rejected_before_generation(tmp_path, monkeypatch):
-    monkeypatch.setattr(bench, "load_config", lambda _: {"seed": 42, "output_dir": str(tmp_path)})
+    monkeypatch.setattr(bench, "load_config", lambda _: {
+        "seed": 42, "output_dir": str(tmp_path), "attn_implementation": "sdpa"})
     monkeypatch.setattr(bench, "prepared_manifest", lambda c: (tmp_path, {}))
     (tmp_path / "frozen.json").write_text(json.dumps({"contract": {"protocol_version": 1}}))
     monkeypatch.setattr("sys.argv", ["benchmark", "--config", "unused", "--out", str(tmp_path)])

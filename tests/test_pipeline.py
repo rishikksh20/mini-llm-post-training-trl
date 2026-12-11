@@ -1,13 +1,17 @@
 import json
+from collections import Counter
+from io import StringIO
 from pathlib import Path
 import pytest
 from jinja2 import Environment, nodes
 from jinja2.ext import Extension
+from sft import prepare
+from sft.train import find_resume_checkpoint
 from sft.collator import MaskedCollator
 from sft.formatting import normalize_row
 from sft.benchmark import parse_completion, summarize, evaluate_case
 from sft.bench_cases import make_cases, score
-from sft.tokenizer import RESERVED_MAPPING
+from common.tokenizer import RESERVED_MAPPING
 
 class Generation(Extension):
     tags={'generation'}
@@ -48,3 +52,50 @@ def test_eval_scoring():
     assert evaluate_case('tools',case,'<tool_call><function=get_weather><parameter=city>Pune</parameter></function></tool_call>',True)['correct']
     assert not evaluate_case('tools',case,'broken',True)['correct']
     assert len(RESERVED_MAPPING)==8
+
+
+def test_uniform_source_sampling_without_replacement():
+    groups = {'a': [('a', i) for i in range(9)], 'b': [('b', i) for i in range(3)]}
+    balanced = prepare.uniform_source_rows(groups, groups, 5, 42)
+    assert sorted(Counter(source for source, _ in balanced).values()) == [2, 3]
+    assert len(balanced) == len(set(balanced)) == 5
+    assert balanced == prepare.uniform_source_rows(groups, groups, 5, 42)
+    assert len(prepare.uniform_source_rows(groups, groups, None, 42)) == 6
+    with pytest.raises(ValueError, match='between'):
+        prepare.uniform_source_rows(groups, groups, 7, 42)
+    with pytest.raises(ValueError, match='No eligible rows'):
+        prepare.uniform_source_rows(groups, ['a', 'b', 'c'], None, 42)
+
+
+def test_prepare_filters_overlap_and_reports_selected_tokens(monkeypatch):
+    from datasets import Dataset
+
+    def row(index, user):
+        return {'id': str(index), 'source': 'source', 'category': 'category', 'messages': [
+            {'role': 'user', 'content': user}, {'role': 'assistant', 'content': 'Answer'}]}
+
+    overlap = row(1, 'Held out')
+    raw = Dataset.from_list([overlap, row(2, 'Duplicate'), row(3, 'Duplicate'), row(4, 'Other')])
+    monkeypatch.setattr(prepare, 'encode_row', lambda *_: {'input_ids': [1, 2], 'labels': [-100, 2]})
+    monkeypatch.setattr(prepare, 'assert_prefixes', lambda *_: None)
+    config = dict(train_limit=1, eval_limit=None, train_sampling='proportional',
+                  seed=42, max_length=10, deduplicate=True)
+    rejected = StringIO()
+    selected, stats = prepare.prepare_split(
+        raw, 'train', config, None, rejected, prepare.validation_keys([overlap]))
+    assert len(selected) == 1 and selected[0]['id'] != '1'
+    assert stats['scanned'] == 4 and stats['eligible'] == 2 and stats['accepted'] == 1
+    assert stats['by_category']['category']['supervised_tokens'] == 1
+    assert {json.loads(line)['reason'] for line in rejected.getvalue().splitlines()} == {
+        'duplicate', 'validation_overlap'}
+
+
+def test_fp16_resume_skips_checkpoint_without_scaler(tmp_path):
+    for step in (1, 2):
+        directory = tmp_path / f'checkpoint-{step}'
+        directory.mkdir()
+        (directory / 'trainer_state.json').write_text(json.dumps({'global_step': step}))
+        for name in ('config.json', 'model.safetensors', 'optimizer.pt', 'scheduler.pt', 'rng_state.pth'):
+            (directory / name).touch()
+    (tmp_path / 'checkpoint-1/scaler.pt').touch()
+    assert find_resume_checkpoint(tmp_path) == (str(tmp_path / 'checkpoint-1'), 1)

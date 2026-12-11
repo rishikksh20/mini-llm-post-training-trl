@@ -1,4 +1,4 @@
-"""Config-driven, resumable benchmarks with sampled, cache-off generation."""
+"""Config-driven, resumable benchmarks with FP16 sampled generation."""
 from collections import defaultdict
 from contextlib import contextmanager
 from copy import deepcopy
@@ -16,12 +16,12 @@ import time
 
 import yaml
 
-from .common import (
-    ROOT, digest, file_hash, gpu_check, load_config, parser, prepared_manifest,
-    read_json, versions, write_json,
-)
+from common import ROOT, digest, file_hash, gpu_check, read_json, versions, write_json
+from common.config import load_config, parser, prepared_manifest
+from common.model import load_base, load_checkpoint, report_backends
+from common.tokenizer import unassigned_token_ids
+
 from .bench_cases import score
-from .model import load_base, sync
 
 MANDATORY = ("math500",)
 SUITES = ("ifeval", *MANDATORY, "gsm8k", "terminal_bench")
@@ -59,8 +59,8 @@ def benchmark_settings(c, config_path=None, gsm8k=False, terminal_bench=False, i
     if not path.is_absolute() and not path.exists():
         path = ROOT / path
     b = yaml.safe_load(path.read_text())
-    if b.get("protocol_version") != 2 or b.get("use_cache") is not False:
-        raise ValueError("Benchmark protocol_version must be 2 and use_cache must be false")
+    if b.get("protocol_version") != 3 or type(b.get("use_cache")) is not bool:
+        raise ValueError("Benchmark protocol_version must be 3 and use_cache must be a boolean")
     if set(b.get("suites", {})) != set(SUITES):
         raise ValueError(f"Configure these suites: {', '.join(SUITES)}")
     b = deepcopy(b)
@@ -171,12 +171,12 @@ def sample_seed(base_seed, suite, case_index, sample_index):
     return int(digest([base_seed, suite, case_index, sample_index])[:8], 16)
 
 
-def generation_kwargs(options):
+def generation_kwargs(options, use_cache=False):
     g = options["generation"]
     return {
         "do_sample": True, "temperature": g["temperature"], "top_p": g["top_p"],
         "top_k": 0, "num_beams": 1, "num_return_sequences": 1,
-        "max_new_tokens": g["max_new_tokens"], "use_cache": False,
+        "max_new_tokens": g["max_new_tokens"], "use_cache": use_cache,
     }
 
 
@@ -252,11 +252,11 @@ def run_suite(suite, cases, options, path, generate, base_seed, on_progress=None
 
 
 class LocalGenerator:
-    def __init__(self, model, tokenizer, max_context, device="cuda"):
+    def __init__(self, model, tokenizer, max_context, device="cuda", use_cache=False):
         self.model, self.tokenizer = model, tokenizer
         self.max_context, self.device = max_context, device
-        assigned = set(tokenizer.get_vocab().values())
-        self.suppressed = sorted(set(range(model.config.vocab_size)) - assigned)
+        self.use_cache = use_cache
+        self.suppressed = sorted(unassigned_token_ids(tokenizer, model.config.vocab_size))
         self.cancel = threading.Event()
 
     def __call__(self, messages, options, seed):
@@ -281,7 +281,7 @@ class LocalGenerator:
         set_seed(seed)
         with torch.inference_mode():
             tokens = self.model.generate(
-                **inputs, **generation_kwargs(options), eos_token_id=tok.eos_token_id,
+                **inputs, **generation_kwargs(options, self.use_cache), eos_token_id=tok.eos_token_id,
                 pad_token_id=tok.pad_token_id, suppress_tokens=self.suppressed or None,
                 stopping_criteria=StoppingCriteriaList([Cancelled()]),
             )[0, size:].tolist()
@@ -343,31 +343,25 @@ def checkpoint_identity(stage, checkpoint, c, manifest):
     weights = sorted(checkpoint.glob("*.safetensors"))
     if not weights:
         raise ValueError(f"No safetensors weights in {checkpoint}")
-    return {"path": str(checkpoint.resolve()),
-            "files": {p.name: file_hash(p) for p in weights + [
-                checkpoint / "config.json", checkpoint / "tokenizer.json"]}}
+    config_files = [checkpoint / "config.json", checkpoint / "tokenizer.json"]
+    config_files += list(checkpoint.glob("*.py")) + list(checkpoint.glob("generation_config.json"))
+    return {"path": str(checkpoint.resolve()), "files": {p.name: file_hash(p) for p in weights + config_files}}
 
 
 def load_model(stage, checkpoint, c, prep, manifest, tok):
     import torch
-    from transformers import AutoModelForCausalLM, AutoTokenizer
     if stage == "pre":
-        model = load_base(c, prep, manifest, tok)
+        # Initialize promoted rows in FP32 so pretraining and SFT start with the same vectors.
+        model = load_base(c, prep, manifest, tok).to(dtype=torch.float16)
     else:
         ck = Path(checkpoint)
-        provenance = (read_json(ck / "sft_provenance.json") if (ck / "sft_provenance.json").exists()
-                      else read_json(ck.parent / "run_config.json"))
-        if provenance["prepared_manifest"] != manifest:
+        paths = (ck / "posttrain_provenance.json", ck / "sft_provenance.json", ck.parent / "run_config.json")
+        provenance = next((read_json(path) for path in paths if path.is_file()), {})
+        if provenance.get("prepared_manifest") != manifest:
             raise ValueError("Checkpoint belongs to different prepared data")
-        saved = AutoTokenizer.from_pretrained(ck, trust_remote_code=True)
-        if saved.get_vocab() != tok.get_vocab() or saved.chat_template != tok.chat_template:
-            raise ValueError("Checkpoint tokenizer or template differs")
-        for key in ("bos_token_id", "eos_token_id", "pad_token_id"):
-            if getattr(saved, key) != getattr(tok, key):
-                raise ValueError(f"Checkpoint {key} differs")
-        model = AutoModelForCausalLM.from_pretrained(ck, trust_remote_code=True, dtype=torch.bfloat16)
-    sync(model, tok)
-    return model.to(device="cuda", dtype=torch.bfloat16).eval()
+        model = load_checkpoint(ck, tok, torch.float16, c["attn_implementation"])
+    report_backends(model)
+    return model.to(device="cuda").eval()
 
 
 def heldout_metrics(model, prep):
@@ -381,8 +375,9 @@ def heldout_metrics(model, prep):
             ids = torch.tensor([row["input_ids"]], device="cuda")
             labels = torch.tensor(row["labels"][1:], device="cuda")
             mask = labels != -100
+            positions = mask.nonzero(as_tuple=True)[0]
             logits = model(input_ids=ids, attention_mask=torch.ones_like(ids),
-                           use_cache=False).logits[0, :-1][mask].float()
+                           use_cache=False, logits_to_keep=positions).logits[0].float()
             targets = labels[mask]
             loss_sum += torch.nn.functional.cross_entropy(logits, targets, reduction="sum").item()
             correct += (logits.argmax(-1) == targets).sum().item()
@@ -437,6 +432,7 @@ def terminal_job_config(options, api_base, out, max_context):
 def terminal_model_api(generate, options, out, base_seed):
     """A loopback OpenAI chat endpoint for Harbor, backed by the same HF generator."""
     log = Path(out) / "terminal-requests.jsonl"
+    use_cache = getattr(generate, "use_cache", False)
     counter = len(log.read_text().splitlines()) if log.exists() else 0
     lock = threading.Lock()
 
@@ -457,7 +453,7 @@ def terminal_model_api(generate, options, out, base_seed):
                 self.send_json(200, {"object": "list", "data": [
                     {"id": "olmicro-local", "object": "model", "owned_by": "local"}]})
             elif self.path == "/health":
-                self.send_json(200, {"use_cache": False})
+                self.send_json(200, {"use_cache": use_cache})
             else:
                 self.send_json(404, {"error": {"message": "Unknown endpoint"}})
 
@@ -510,7 +506,7 @@ def terminal_model_api(generate, options, out, base_seed):
                                   "total_tokens": output["prompt_tokens"] + output["generated_tokens"]},
                     }
                     with log.open("a") as f:
-                        f.write(json.dumps({"request_index": counter, "seed": seed, "use_cache": False,
+                        f.write(json.dumps({"request_index": counter, "seed": seed, "use_cache": use_cache,
                                             "generation": call_options["generation"], "output": output}) + "\n")
                         f.flush()
                         os.fsync(f.fileno())
@@ -598,6 +594,7 @@ def run_terminal_bench(generate, b, out, base_seed, resume=False):
 def main():
     p = parser(__doc__)
     p.add_argument("--benchmark-config")
+    p.add_argument("--no-cache", action="store_true", help="Recompute the whole prefix during generation")
     p.add_argument("--stage", choices=("pre", "post"), default="post")
     p.add_argument("--checkpoint")
     p.add_argument("--out")
@@ -612,12 +609,15 @@ def main():
         p.error("--checkpoint applies only to post evaluation")
     c = load_config(a.config)
     c["benchmark"] = b = benchmark_settings(c, a.benchmark_config, a.gsm8k, a.terminal_bench, ifeval=a.ifeval)
+    if a.no_cache:
+        b["use_cache"] = False
     prep, prepared = prepared_manifest(c)
-    root = Path(a.out or c["output_dir"] + "-benchmark-v2")
+    root = Path(a.out or c["output_dir"] + "-benchmark-v3")
     root.mkdir(parents=True, exist_ok=True)
     contract = {
-        "protocol_version": 2, "prepared_manifest": prepared, "benchmark": b,
-        "versions": versions(), "dtype": "bfloat16", "use_cache": False, "do_sample": True,
+        "protocol_version": b["protocol_version"], "prepared_manifest": prepared, "benchmark": b,
+        "versions": versions(), "dtype": "float16", "use_cache": b["use_cache"], "do_sample": True,
+        "attention": c["attn_implementation"],
         "seed": c["seed"], "seed_strategy": "sha256(base_seed,suite,case_index,sample_index)[:8]",
     }
     frozen_path = root / "frozen.json"
@@ -690,7 +690,11 @@ def main():
         model = load_model(a.stage, checkpoint, c, prep, prepared, tok)
         if b["max_context"] > getattr(model.config, "max_position_embeddings", b["max_context"]):
             raise ValueError("Configured context exceeds the model's context limit")
-        generate = LocalGenerator(model, tok, b["max_context"])
+        if b["use_cache"]:
+            from common.cache_probe import check_cache
+            ids = tok.encode("Check cached decoding with a short prefix.", add_special_tokens=False)
+            check_cache(model, ids)
+        generate = LocalGenerator(model, tok, b["max_context"], use_cache=b["use_cache"])
         started = time.monotonic()
         state_path = out / "status.json"
         previous = read_json(state_path) if state_path.exists() else {}

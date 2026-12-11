@@ -1,11 +1,8 @@
 """Native BPE reserved-slot promotion. No vocabulary expansion."""
 import json, re, hashlib
 from pathlib import Path
-from .common import read_json, write_json
-
-RESERVED_MAPPING = dict(zip(
-    [f"<|extra_id_{i}|>" for i in range(1,9)],
-    ["<think>", "</think>", "<tool_call>", "</tool_call>", "<tool_response>", "</tool_response>", "<tools>", "</tools>"]))
+from common import read_json, write_json
+from common.tokenizer import RESERVED_MAPPING
 
 def promote(MODEL_ID, model_sha, output, TEMPLATE):
     from transformers import AutoTokenizer

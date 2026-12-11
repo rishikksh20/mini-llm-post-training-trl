@@ -1,0 +1,5 @@
+{"task":"math","prompt":"What is 6 divided by 8? Respond only with the simplified fraction inside \\boxed{}.","answer":"3/4","chosen":"\\boxed{3/4}","rejected":"\\boxed{2/3}"}
+{"task":"logic","prompt":"Every maple is a tree. Some trees are tall. Must some maples be tall? Answer Yes or No only.","answer":"No","chosen":"No","rejected":"Yes"}
+{"task":"format","prompt":"Return a JSON object with the string name set to Ada and the integer age set to 31. Output JSON only.","answer":{"name":"Ada","age":31},"chosen":"{\"name\":\"Ada\",\"age\":31}","rejected":"{\"name\":\"Ada\",\"age\":\"31\"}"}
+{"task":"instruction","prompt":"Write the words blue and green in uppercase, separated by a slash with no spaces. Output only those words and the slash.","answer":"BLUE/GREEN","chosen":"BLUE/GREEN","rejected":"Blue / Green"}
+{"task":"coding","prompt":"Write only a Python function solve(x) that returns three times x minus two. Use one return expression.","answer":[[-3,-11],[0,-2],[1,1],[7,19]],"chosen":"def solve(x):\n    return 3 * x - 2","rejected":"def solve(x):\n    return 3 * (x - 2)"}

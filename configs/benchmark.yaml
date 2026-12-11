@@ -1,6 +1,6 @@
-# Shared protocol for every model. All local generation keeps the HF cache off.
-protocol_version: 2
-use_cache: false
+# Shared FP16 protocol with the OLMicro hybrid cache for generation.
+protocol_version: 3
+use_cache: true
 max_context: 16384
 heldout: true
 generation:

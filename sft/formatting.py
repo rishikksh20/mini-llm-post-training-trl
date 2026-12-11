@@ -1,8 +1,5 @@
 import json, re
-from .tokenizer import RESERVED_MAPPING
-
-# Reject literal protocol injection in raw text rather than silently corrupting the conversation.
-PROTOCOL_MARKERS = list(RESERVED_MAPPING.values()) + ["<|im_start|>", "<|im_end|>", "<function=", "</function>", "<parameter=", "</parameter>"]
+from common.tokenizer import PROTOCOL_MARKERS
 
 def json_value(value, default):
     if value is None:
@@ -11,7 +8,12 @@ def json_value(value, default):
 
 def normalize_row(row):
     messages = []
-    for source in json_value(row["messages"], []):
+    sources = json_value(row["messages"], [])
+    if not isinstance(sources, list):
+        raise ValueError("messages must be a list")
+    for source in sources:
+        if not isinstance(source, dict):
+            raise ValueError("each message must be a mapping")
         m = {k: v for k, v in source.items() if v is not None}
         m.setdefault("content", "")
         if not isinstance(m["content"], str):
@@ -28,6 +30,8 @@ def normalize_row(row):
             if not isinstance(m["reasoning_content"], str):
                 raise ValueError("text_only_reasoning")
             calls = json_value(m.get("tool_calls"), [])
+            if not isinstance(calls, list):
+                raise ValueError("tool_calls must be a list")
             if calls:
                 normalized = []
                 for call in calls:
@@ -48,6 +52,10 @@ def normalize_row(row):
                 m.pop("tool_calls", None)
         messages.append(m)
     tools = json_value(row.get("tools"), [])
+    if not isinstance(tools, list) or any(not isinstance(tool, dict) for tool in tools):
+        raise ValueError("tools must be a list of mappings")
+    if any(m["role"] != "assistant" and m.get("reasoning_content") for m in messages):
+        raise ValueError("reasoning_content requires an assistant message")
     if any(m["role"] == "system" for m in messages[1:]):
         raise ValueError("noninitial_system")
     for m in messages:

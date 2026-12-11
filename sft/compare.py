@@ -1,7 +1,7 @@
 """Reject mismatched benchmark protocols; report paired metric changes."""
 import argparse,csv
 from pathlib import Path
-from .common import read_json
+from common import read_json
 
 def main():
     p=argparse.ArgumentParser(); p.add_argument('pre'); p.add_argument('post'); p.add_argument('--csv',default='comparison.csv'); a=p.parse_args()

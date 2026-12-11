@@ -1,11 +1,11 @@
-# 22.5 GiB usable VRAM; FP32 weights + BF16 autocast. Previous 1.4B 2048-token batch-1 run peaked at 17.455 GiB reserved.
+# 22.5 GiB usable VRAM; FP32 weights + FP16 autocast. Previous 1.4B 2048-token batch-1 run peaked at 17.455 GiB reserved.
 # Full SFT from base; max_steps=-1 runs one epoch over retained samples.
-# Set SFT_DATASET to the 200K repo (overrides dataset here).
+# SFT_DATASET can override the 200K repo below.
 # Start with --steps 10 --output runs/1.4b-200k-smoke.
 # For context changes use a fresh prepared_dir and rerun prepare.
 model: allenai/olmicro-1.4b-base
 model_revision: main
-dataset: YOUR_USERNAME/olmicro-hybrid-sft-200k-agentic
+dataset: rishikksh20/olmicro-hybrid-sft-200k-agentic
 dataset_revision: main
 prepared_dir: artifacts/1.4b-200k-2048
 output_dir: runs/1.4b-200k

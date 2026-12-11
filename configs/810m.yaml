@@ -8,7 +8,7 @@ seed: 42
 max_length: 512
 train_limit: null
 eval_limit: 200
-weight_dtype: bfloat16
+weight_dtype: float32
 training:
   micro_batch: 1
   grad_accum: 8
