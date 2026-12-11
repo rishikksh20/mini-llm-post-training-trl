@@ -1,0 +1,37 @@
+# Shared protocol for every model. All local generation keeps the HF cache off.
+protocol_version: 2
+use_cache: false
+max_context: 16384
+heldout: true
+generation:
+  temperature: 1.0
+  top_p: 0.95
+  max_new_tokens: 8192
+  thinking: true
+suites:
+  ifeval:
+    enabled: false
+    n: 1
+    limit: null
+    revision: main
+  math500:
+    enabled: true
+    n: 4
+    limit: null
+    revision: main
+  gsm8k:
+    enabled: false
+    n: 1
+    limit: 1000
+    revision: main
+  terminal_bench:
+    enabled: false
+    dataset: terminal-bench
+    version: '2.0'
+    expected_tasks: 89
+    n: 1
+    n_concurrent: 1
+    max_turns: null
+    timeout_multiplier: 1.0
+    port: 8765
+    command: [uv, tool, run, --from, 'harbor==0.28.0', harbor]

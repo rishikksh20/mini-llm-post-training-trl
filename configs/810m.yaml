@@ -20,23 +20,4 @@ training:
   eval_steps: 100
   save_steps: 100
   save_total_limit: 2
-benchmark:
-  suites:
-  - instruct
-  - format
-  - tools
-  - ifeval
-  - math500
-  - gsm8k
-  limit: 20
-  thinking_suites:
-  - math500
-  - gsm8k
-  max_context: 4096
-  max_new_tokens:
-    instruct: 128
-    format: 256
-    tools: 256
-    ifeval: 1280
-    math500: 512
-    gsm8k: 512
+benchmark_config: configs/benchmark.yaml

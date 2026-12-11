@@ -12,7 +12,7 @@ def main():
         other=post['results'][suite]
         if metrics['n']!=other['n']: raise ValueError('Different sample counts')
         for key,v in metrics.items():
-            if key in ('n','supervised_tokens') or key not in other: continue
+            if key in ('n','n_cases','n_expected_cases','samples_per_case','n_expected_samples','supervised_tokens') or key not in other: continue
             rows.append((suite,key,v,other[key],other[key]-v))
     with open(a.csv,'w') as f:
         w=csv.writer(f); w.writerow(['suite','metric','pre','post','delta']); w.writerows(rows)

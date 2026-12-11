@@ -12,9 +12,10 @@ Install uv if needed: https://docs.astral.sh/uv/getting-started/installation/. F
 uv sync --extra eval
 uv run hf auth login
 uv run python -c 'import torch; print(torch.__version__, torch.version.cuda, torch.cuda.is_available(), torch.cuda.is_bf16_supported())'
-uv run python -m nltk.downloader punkt punkt_tab
 uv run pytest -q
 ```
+
+When IFEval is enabled, the benchmark checks its NLTK resources before loading the GPU model. If needed, it downloads `punkt` and `punkt_tab` into a private directory and records the path for resume. An existing private `NLTK_DATA` directory is also supported.
 
 The dependency recipe follows the Ai2 model cards (torch 2.11.0, Transformers >=5.12,<5.16, flash-linear-attention 0.5.2), and uses TRL 1.16.0 as in the prior Colab recipe. The uv index selects Linux CUDA 12.8 wheels. Ensure the installed NVIDIA driver supports the chosen CUDA runtime. A working CUDA toolkit/toolchain may be needed for FLA kernels. This repo is not designed for GTX 1080 / pre-Ampere GPUs. `uv sync` will create `uv.lock`; commit it after successful resolution. No resolved lockfile or GPU execution is claimed here.
 
@@ -26,7 +27,7 @@ CFG=configs/450m.yaml
 # OR: CFG=configs/810m.yaml
 ```
 
-Alternatively edit the dataset in YAML. Use the same environment variable for all steps. Config contains model ID, raw dataset ID/revisions, maximum length, preparation directory, training output directory, hyperparameters and evaluation budgets.
+Alternatively edit the dataset in YAML. Use the same environment variable for all steps. Model configs contain the model, dataset, preparation paths and training hyperparameters. Every model references the shared `configs/benchmark.yaml` for evaluation.
 
 | | 450M | 810M |
 |---|---:|---:|
@@ -68,21 +69,29 @@ Preparation refuses to overwrite existing folders; rerun with a new path if sett
 uv run python -m sft.benchmark --config "$CFG" --stage pre
 ```
 
-Baseline = original base after reserved-row mean initialization, before optimizer updates. This is the fair protocol-matched baseline, not a raw native completion benchmark. Uses the same tokenizer, template, system/tool schema, thinking settings, BF16 eval dtype and greedy decoding (`use_cache=False`) as post-training. This intentionally works around the repetitive cached generation previously observed in the 1.4B model; the underlying cache bug is not repaired. It may or may not affect these model sizes, and uncached evaluation is slow.
+Baseline = original base after reserved-row mean initialization, before optimizer updates. Pre and post use the same frozen examples, promoted tokenizer, chat template, BF16 evaluation weights and sampling protocol. A baseline is optional: a standalone post run can initialize its own frozen cases.
 
-Default quick suite uses first 20 examples per task. Set `benchmark.limit: null` before starting pre evaluation for full sets. Both stages save identical frozen cases (including HF data revisions), generation budgets and package versions, so the post stage refuses a changed protocol. A limit of 20 is a debugging subset, not a published full benchmark score. To retry a failed evaluation move/delete only the incomplete `pre` or `post` subdirectory; frozen cases remain unchanged. Use `--out` for separate benchmark studies.
+One runner, `sft/benchmark.py`, routes every suite using `configs/benchmark.yaml`. Its default protocol is:
 
-| Suite | Metric | Thinking |
-|---|---|---|
-| instruct | 40 synthetic constraint cases, exact/compliance | off |
-| format | 40 synthetic JSON, XML, CSV cases; validity and exact content | off |
-| tools | 40 synthetic cases; calls, arguments, parallel calls, abstention | off |
-| IFEval | google/IFEval, original lm-eval strict/loose scorer, prompt and instruction accuracy | off |
-| MATH-500 | HuggingFaceH4/MATH-500, Math-Verify symbolic answer match | on |
-| GSM8K | openai/gsm8k, zero-shot, Math-Verify numeric answer match | on |
-| Held-out SFT | assistant-token-weighted NLL, perplexity, accuracy | teacher forced |
+| Suite | Default selection | Responses | Decoding and output budget |
+|---|---|---|---|
+| IFEval, optional | Disabled; all 541 prompts when enabled | 1 per prompt, 541 total | Temperature 1.0, top-p 0.95, thinking on, 8192 output tokens |
+| MATH-500, mandatory | All 500 problems | 4 per problem, 2000 total | Temperature 1.0, top-p 0.95, thinking on, 8192 output tokens |
+| GSM8K, optional | Disabled; first 1000 test examples when enabled | 1 per question | Same decoding defaults; set its limit to null for all 1319 |
+| Terminal-Bench 2.0, optional | Disabled; official Harbor/Docker tasks when enabled | 1 attempt per task | Same local model and decoding defaults, Terminus-2 agent |
+| Held-out SFT | Prepared validation examples | Teacher forced | Assistant-token-weighted NLL, perplexity and accuracy |
 
-Instruct/format/tools are local diagnostic suites, not published benchmark scores. IFEval uses the lm-eval scoring function directly, not the entire harness generation path; MATH-500/GSM8K use the repo's own chat prompts and fixed generation budgets. Scores can differ from published leaderboards. No benchmark contamination audit performed. For reasoning, the supplied prompt ends in `<think>` and output must close it once before final scoring. An empty reasoning block is still syntactically valid; this metric does not measure reasoning quality. Generated tokens, EOS and thinking syntax rate are also saved. Increase math budget for long reasoning before creating the frozen evaluation; never change budgets between pre and post. A missing EOS may indicate truncation. The eval context cap (4096) is independent of training context; no benchmark prompt is silently truncated.
+MATH-500 accuracy is **correct responses / 2000**, pooled across all four independent samples for every problem. It is not best-of-four, pass@4 or majority vote. IFEval reports prompt and instruction accuracy with the lm-eval strict and loose scorers; only the final answer after reasoning is scored. A malformed thinking block counts as an incorrect answer and remains in the denominator. EOS, thinking syntax and output-budget exhaustion are recorded for every sample.
+
+All local calls explicitly use `do_sample=True`, `temperature=1.0`, `top_p=0.95`, `top_k=0`, and `use_cache=False`. The native cache workaround is retained for these models. The 16,384-token benchmark context cap is independent of training context and leaves room for the prompt plus 8192 new tokens. Prompt validation fails before generation if the combined budget exceeds the cap; it never truncates prompts.
+
+Each `(suite, problem index, sample index)` has a deterministic seed derived from the model-config seed. Samples run sequentially. Cases, source dataset revisions, sampling settings and package versions are frozen; checkpoint weight hashes are checked on resume. Changing a protocol requires a fresh `--out`. Older greedy benchmark outputs remain on disk and cannot be resumed or compared as this new protocol.
+
+You can inspect the complete selection without GPU generation:
+
+```bash
+uv run python -m sft.benchmark --config "$CFG" --freeze-only
+```
 
 ## 5. Full SFT
 
@@ -118,18 +127,46 @@ Open http://localhost:6006. Loss, eval loss, LR, grad norm, token metrics (if ex
 ## 7. Post-training evaluation and comparison
 
 ```bash
+# MATH-500 only by default. No separate freeze script or pre run is required.
 uv run python -m sft.benchmark --config "$CFG" --stage post
+
+# Continue an interrupted run without regenerating saved samples.
+uv run python -m sft.benchmark --config "$CFG" --stage post --resume
+
+# Inspect partial or complete saved accuracies without GPU generation.
+uv run python -m sft.benchmark --config "$CFG" --stage post --summary-only
+
+# Optional suites: keep the same flags when resuming this separate protocol.
+uv run python -m sft.benchmark --config "$CFG" --ifeval \
+  --out runs/450m-benchmark-v2-ifeval
+uv run python -m sft.benchmark --config "$CFG" --gsm8k \
+  --out runs/450m-benchmark-v2-gsm8k
+
 # select the path corresponding to your chosen model:
-uv run python -m sft.compare runs/450m-benchmark/pre/results.json \
-  runs/450m-benchmark/post/results.json --csv runs/450m-comparison.csv
+uv run python -m sft.compare runs/450m-benchmark-v2/pre/results.json \
+  runs/450m-benchmark-v2/post/results.json --csv runs/450m-comparison.csv
 ```
 
-For 810M substitute `810m-benchmark` and `810m-comparison.csv`. Pre/post output is kept outside the training output directory. Inspect individual generation JSONL logs, not just aggregate scores. Intermediate checkpoints may also be evaluated with `--checkpoint runs/450m/checkpoint-100` and a separate benchmark output root initialized by a matching pre evaluation (or copy the frozen manifest into it). Comparisons require identical manifests and sample counts. Positive delta is favorable for accuracy, negative for NLL/perplexity. Token-level NLL does not directly measure task success. Compare same protocol and data within a model; for cross-model comparisons, ensure held-out examples match.
+Results default to `<training output>-benchmark-v2/{pre,post}/results.json`, with separate per-suite summaries and append-only JSONL generation records. `--resume` verifies and reuses completed samples, including a partially completed set of four MATH responses. An interrupted final JSONL fragment is backed up before repair. An output-stage lock prevents concurrent writers. `--summary-only` writes `summary.json` and shows both completed and expected sample counts.
+
+Use `--benchmark-config path/to/protocol.yaml` for another shared protocol, and `--checkpoint runs/other-run/final` for another checkpoint. Pre/post comparisons require the same frozen cases, sampling settings and package versions. The same sample seeds are used in both stages. For 810M substitute the corresponding model config and output paths.
+
+To enable Terminal-Bench, ensure Docker is available. The configured command runs the validated Harbor 0.28.0 release in an isolated uv tool environment:
+
+```bash
+uv run python -m sft.benchmark --config "$CFG" --terminal-bench \
+  --out runs/450m-benchmark-v2-terminal
+```
+
+`--ifeval`, `--gsm8k` and `--terminal-bench` may be combined. They can also be enabled in `configs/benchmark.yaml`. Only MATH-500 remains mandatory, with all 500 problems.
+
+Terminal-Bench runs through [Harbor](https://docs.harborframework.com/jobs/configs) with the Terminus-2 agent in Docker. The benchmark temporarily serves its loaded local HF checkpoint on loopback port 8765; every request still uses the same cache-off generation function. It does not call a paid external model. Harbor job files, official job statistics and local model requests are retained. On resume, the same fixed endpoint is restored and Harbor resumes its job. Terminal trial errors are reported separately and retained in the success-rate denominator.
 
 ## 8. Repository map
 
 ```text
 configs/{450m,810m}.yaml    # experiment settings
+configs/benchmark.yaml    # shared suite selection, sampling and token budgets
 templates/chat_template.jinja  # compact text-only agent template
 sft/common.py             # config, provenance, GPU check
 sft/tokenizer.py          # reserved-slot promotion + native vocabulary validation
@@ -138,7 +175,7 @@ sft/prepare.py            # download, encode, retain/report, save
 sft/model.py              # initialized original base and token config
 sft/collator.py           # label-preserving padding
 sft/train.py              # TRL full SFT + TensorBoard + checkpointing
-sft/benchmark.py          # frozen pre/post suite + heldout metrics
+sft/benchmark.py          # one resumable runner + optional Harbor route + heldout metrics
 sft/bench_cases.py        # deterministic local diagnostic cases
 sft/compare.py            # paired result table + CSV
 tests/test_pipeline.py    # local synthetic checks
@@ -146,6 +183,6 @@ tests/test_pipeline.py    # local synthetic checks
 
 ## 9. Verification status
 
-Local syntax compilation and three synthetic pytest tests passed (Jinja rendering/text prefixes, schema normalization, label padding, scoring and reasoning parsing). Actual HF tokenizer promotion, token-level preflight, full dependency resolution, dataset pull, GPU training, and benchmark execution require your environment and have not been run here. Runtime assertions intentionally fail if a native tokenizer differs from assumptions. Record `uv.lock` and measured VRAM after a successful run. Use only trusted custom model code, pinned by revision.
+Tests cover the template/tokenizer helpers, sampled generation arguments, all-2000-response MATH aggregation, interrupted-sample resume, output locks, and the local HTTP bridge used by Terminal-Bench. `--freeze-only` checks actual dataset sizes and token budgets without launching a full evaluation. Real Harbor/Docker task execution is separate from these tests. Runtime assertions intentionally fail if a native tokenizer differs from assumptions. Record package versions and measured VRAM for GPU runs. Use only trusted custom model code, pinned by revision.
 
 References: [Olmicro 450M](https://huggingface.co/allenai/olmicro-450m-base), [Olmicro 810M](https://huggingface.co/allenai/olmicro-810m-base), [TRL SFT Trainer](https://huggingface.co/docs/trl/main/sft_trainer), [IFEval scoring](https://github.com/EleutherAI/lm-evaluation-harness/tree/main/lm_eval/tasks/ifeval).
